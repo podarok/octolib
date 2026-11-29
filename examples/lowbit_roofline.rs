@@ -7,7 +7,9 @@ use candle_core::{bail, CpuStorage, CustomOp1, CustomOp3, DType, Device, Layout,
 use candle_metal_kernels::metal::ComputePipeline;
 use objc2_metal::MTLSize;
 
-const M_QUERY: usize = 25;
+fn m_query() -> usize {
+    std::env::var("LOWBIT_M_QUERY").ok().and_then(|v| v.parse().ok()).filter(|&m| m >= 1).unwrap_or(25)
+}
 const M_BULK: usize = 600;
 const LAYERS: usize = 24;
 
@@ -304,7 +306,7 @@ fn main() -> Result<()> {
         let base = Tensor::from_vec(wf.clone(), (n, k), &dev)?.to_dtype(DType::F16)?;
         let sets: Vec<Tensor> = (0..copies).map(|_| base.copy()).collect::<Result<_>>()?;
         let sets_t: Vec<Tensor> = sets.iter().map(|w| w.t()).collect::<Result<_>>()?;
-        for (mi, (m, label)) in [(M_QUERY, "query"), (M_BULK, "bulk")].into_iter().enumerate() {
+        for (mi, (m, label)) in [(m_query(), "query"), (M_BULK, "bulk")].into_iter().enumerate() {
             let x = Tensor::randn(0f32, 1.0, (m, k), &dev)?.to_dtype(DType::F16)?;
             let t = time(&dev, 60, &|i| x.matmul(&sets_t[i % copies]))?;
             let bytes = (n * k * 2) as f64;
@@ -313,7 +315,7 @@ fn main() -> Result<()> {
             if (n, k, m) == (1024, 4096, M_BULK) {
                 control("candle_f16_tflops_m600_1024x4096_vs_profile_5.2", 2.0 * (m * n * k) as f64 / t / 1e9, 4.4, 5.8);
             }
-            if (n, k, m) == (1024, 4096, M_QUERY) {
+            if (n, k, m) == (1024, 4096, m_query()) {
                 let hot = time(&dev, 60, &|_| x.matmul(&sets_t[0]))?;
                 log("info", "cache_state", &format!("shape={n}x{k} m={m} hot_same_matrix_ms={hot:.4} rotating_{copies}_matrices_ms={t:.4} ratio={:.2} reading=ratio_near_1_means_time_is_not_dram_bound", t / hot));
             }
@@ -350,7 +352,7 @@ fn main() -> Result<()> {
                     x.apply_op3_no_bwd(w, s, &op)
                 }
             };
-            for (mi, (m, label)) in [(M_QUERY, "query"), (M_BULK, "bulk")].into_iter().enumerate() {
+            for (mi, (m, label)) in [(m_query(), "query"), (M_BULK, "bulk")].into_iter().enumerate() {
                 let x = Tensor::randn(0f32, 1.0, (m, k), &dev)?.to_dtype(DType::F16)?;
                 let xh: Vec<f32> = x.to_dtype(DType::F32)?.flatten_all()?.to_vec1()?;
                 let got: Vec<f32> = run(&x, 0)?.to_dtype(DType::F32)?.flatten_all()?.to_vec1()?;
@@ -376,7 +378,7 @@ fn main() -> Result<()> {
         log(
             "info",
             "total",
-            &format!("scheme={name} query_m{M_QUERY}_gemm_ms_24_layers={:.2} vs_candle_f16={:+.2} bulk_m{M_BULK}_gemm_ms_24_layers={:.1} vs_candle_f16={:+.1}", totals[i][0], totals[i][0] - totals[0][0], totals[i][1], totals[i][1] - totals[0][1]),
+            &format!("scheme={name} query_m{mq}_gemm_ms_24_layers={:.2} vs_candle_f16={:+.2} bulk_m{M_BULK}_gemm_ms_24_layers={:.1} vs_candle_f16={:+.1}", totals[i][0], totals[i][0] - totals[0][0], totals[i][1], totals[i][1] - totals[0][1], mq = m_query()),
         );
     }
     let ok = CONTROL_OK.load(std::sync::atomic::Ordering::Relaxed);
